@@ -1,0 +1,71 @@
+name: Weekly Benchmark
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"  # Every Monday at 06:00 UTC
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: [self-hosted, gpu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: pip install -e ".[all]"
+
+      - name: Run benchmarks
+        run: |
+          vla-serve benchmark --all \
+            --output benchmark-results.json \
+            --warmup 10 \
+            --iterations 100
+
+      - name: Download previous results
+        uses: actions/download-artifact@v4
+        with:
+          name: benchmark-history
+          path: ./previous/
+        continue-on-error: true
+
+      - name: Compare results
+        run: |
+          if [ -f ./previous/benchmark-results.json ]; then
+            python -c "
+          import json, sys
+
+          with open('./previous/benchmark-results.json') as f:
+              prev = json.load(f)
+          with open('benchmark-results.json') as f:
+              curr = json.load(f)
+
+          print('=== Benchmark Comparison ===')
+          for model in curr.get('models', []):
+              name = model['name']
+              curr_latency = model.get('mean_latency_ms', 0)
+              prev_model = next((m for m in prev.get('models', []) if m['name'] == name), None)
+              if prev_model:
+                  prev_latency = prev_model.get('mean_latency_ms', 0)
+                  if prev_latency > 0:
+                      change = ((curr_latency - prev_latency) / prev_latency) * 100
+                      symbol = '+' if change > 0 else ''
+                      print(f'{name}: {prev_latency:.1f}ms -> {curr_latency:.1f}ms ({symbol}{change:.1f}%)')
+              else:
+                  print(f'{name}: {curr_latency:.1f}ms (new)')
+          "
+          else
+            echo "No previous results to compare against."
+          fi
+
+      - name: Upload results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-history
+          path: benchmark-results.json
+          overwrite: true
+
+      - name: Upload detailed results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ github.run_id }}
+          path: benchmark-results.json
